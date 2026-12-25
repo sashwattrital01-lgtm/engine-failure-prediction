@@ -1,0 +1,6 @@
+.venv
+.git
+.ai
+.local
+data/raw
+*.log
