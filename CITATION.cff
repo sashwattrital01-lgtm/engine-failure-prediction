@@ -1,0 +1,7 @@
+cff-version: 1.2.0
+message: "Please cite this software and the NASA dataset separately."
+title: "Flightline: Engine Failure Prediction"
+authors:
+  - name: sashwattrital01-lgtm
+version: 0.1.0
+repository-code: https://github.com/sashwattrital01-lgtm/engine-failure-prediction
