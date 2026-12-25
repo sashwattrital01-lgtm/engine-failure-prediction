@@ -12,3 +12,11 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
+      - name: Verify app module imports cleanly
+        run: uv run python -c "import app; assert callable(app.chart)"
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build runtime image
+        run: docker build -t engine-failure-prediction:ci .
