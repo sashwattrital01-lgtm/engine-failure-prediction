@@ -1,0 +1,13 @@
+.ai/
+AGENTS.md
+CLAUDE.md
+QWEN.md
+GEMINI.md
+knowledge.md
+.venv/
+__pycache__/
+.ruff_cache/
+.pytest_cache/
+data/raw/
+.local/
+*.log

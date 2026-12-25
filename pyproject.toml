@@ -1,0 +1,17 @@
+[project]
+name="engine-failure-prediction"
+version="0.1.0"
+requires-python=">=3.11,<3.12"
+dependencies=["streamlit>=1.57","plotly","numpy","pandas","scikit-learn","torch==2.8.0"]
+[dependency-groups]
+dev=["pytest","ruff","reportlab","pypdf","playwright"]
+[tool.uv.sources]
+torch=[{ index="cpu",marker="sys_platform != 'darwin'" }]
+[[tool.uv.index]]
+name="cpu"
+url="https://download.pytorch.org/whl/cpu"
+explicit=true
+[tool.pytest.ini_options]
+pythonpath=["src"]
+[tool.ruff]
+src=["src"]
