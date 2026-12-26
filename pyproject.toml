@@ -1,6 +1,6 @@
 [project]
 name="engine-failure-prediction"
-version="0.1.0"
+version="0.2.0"
 requires-python=">=3.11,<3.12"
 dependencies=["streamlit>=1.57","plotly","numpy","pandas","scikit-learn","torch==2.8.0"]
 [dependency-groups]

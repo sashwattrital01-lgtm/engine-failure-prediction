@@ -6,7 +6,7 @@
 ![Python](https://img.shields.io/badge/Python-3.11-176b80)
 [![Code license](https://img.shields.io/badge/code-MIT-167467)](LICENSE)
 
-![Running Streamlit cockpit showing predicted versus true remaining cycles and the distribution of LSTM errors](docs/assets/dashboard.png)
+![Flightline showing the 100-engine index, ranked inspection queue and capacity curve](docs/assets/dashboard.png)
 
 [Executive brief](reports/fd001_executive_brief.pdf) | [Decision memo](docs/business_case.md) | [Measured results](data/processed/results.json)
 
@@ -22,6 +22,10 @@ One endpoint per official test engine, 100 engines total. RMSE, MAE and signed b
 | LSTM |15.92|12.35|0.853|0.96|**398.33**|0.989|0.963|
 
 ## Which engines should a planner inspect?
+
+**Flightline v0.2** lets you set a cycle cutoff and the number of available inspections. It sorts eligible engines by predicted remaining life, then engine ID. The model vote count shows how often Boost, Ridge and the LSTM agree. Predictions alone determine allocation. Actual outcomes are joined by unit ID for the replay.
+
+Try Boost with a 30-cycle cutoff and 20 slots. Two of 22 flagged engines must wait. Increase capacity to 22 to recover the unrestricted result below. Export the full plan, including deferred and monitored units, without exposing future labels. The simulator compares models at the same capacity. The engine view shows the LSTM time series because the other models have endpoint scores only.
 
 Flag estimates at or below 30 cycles. Boosting issued 22 alerts with one false alarm, 84% recall and 16 cycles of median remaining life among correct alerts. The LSTM issued 20 alerts with two false alarms, 72% recall and 14.5 cycles of median lead. Ridge ranked risk best yet missed 11 events at the same cutoff. A good ranking still needs a workable threshold.
 

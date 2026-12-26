@@ -12,8 +12,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
-      - name: Verify app module imports cleanly
-        run: uv run python -c "import app; assert callable(app.chart)"
+      - name: Verify the inspection planner
+        run: uv run python -c "from streamlit.testing.v1 import AppTest; app = AppTest.from_file('app.py').run(timeout=60); assert not app.exception and len(app.tabs) == 5"
   docker:
     runs-on: ubuntu-latest
     steps:

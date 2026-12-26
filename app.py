@@ -1,3 +1,5 @@
+"""Flightline · FD001 inspection planning and historical evaluation."""
+
 import json
 from pathlib import Path
 
@@ -5,153 +7,366 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from src.fleet.core import policy
+from src.fleet.display import board
+from src.fleet.planner import ESTIMATORS, allocate, capacity_curve, evaluate
 
-st.set_page_config(page_title="Flightline | FD001", layout="wide")
-root = Path("data/processed")
-f = pd.read_csv(root / "fleet.csv")
-r = json.loads((root / "results.json").read_text())
-y = f.truth.values
-p = f.LSTM.values
-q = policy(y, p)
-mint = "#52dec2"
-gold = "#ffb968"
-st.caption(
-    "FLIGHTLINE     /     NASA C-MAPSS     /     FD001                                      RESEARCH SIMULATION"
+st.set_page_config(
+    page_title="Flightline | FD001 inspection planning",
+    layout="wide",
+    page_icon=":material/flight:",
 )
-st.title("Turbofan health monitor")
-fleet, detail, sim, bench, method = st.tabs(
-    [
-        "Fleet overview",
-        "Engine detail",
-        "Decision simulator",
-        "Benchmark",
-        "Method & limits",
-    ]
-)
+ROOT = Path(__file__).resolve().parent / "data/processed"
+NAVY = "#143452"
+BLUE = "#1461c6"
+AMBER = "#bd520c"
+TEAL = "#007667"
 
 
-def chart(fig, alt):
+@st.cache_data
+def read_fleet():
+    return pd.read_csv(ROOT / "fleet.csv"), json.loads(
+        (ROOT / "results.json").read_text()
+    )
+
+
+@st.cache_data
+def histories():
+    with np.load(ROOT / "fd001.npz") as data:
+        return pd.read_csv(ROOT / "trace.csv"), data["test"]
+
+
+def chart(fig, alt, height=310):
     fig.update_layout(
-        height=345, margin={"l": 10, "r": 15, "t": 12, "b": 10}, showlegend=False
+        height=height,
+        margin={"l": 5, "r": 12, "t": 14, "b": 8},
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        font_color=NAVY,
+        legend={"orientation": "h", "y": -0.25},
+        hoverlabel={"bgcolor": NAVY, "font_color": "white"},
     )
-    st.plotly_chart(fig, theme=None, alt=alt)
+    fig.update_xaxes(gridcolor="#e0e6ec", zeroline=False)
+    fig.update_yaxes(gridcolor="#e0e6ec", zeroline=False)
+    st.plotly_chart(fig, theme=None, alt=alt, config={"displayModeBar": False})
 
 
-px.defaults.template = "plotly_dark"
-px.defaults.color_discrete_sequence = [mint, gold]
-with fleet:
-    st.write(
-        "**LSTM**  /  Last observed cycle per engine  /  Amber marks predictions of 30 cycles or less."
+def engine_detail(fleet, plan):
+    selected = st.selectbox(
+        "Test engine",
+        plan.unit.tolist(),
+        format_func=lambda u: f"Engine {u:03d}",
+        key="engine",
+        bind="query-params",
     )
-    for col, (label, value) in zip(
-        st.columns(5),
-        [
-            ("Test engines", len(y)),
-            ("RMSE / cycles", f"{r['scores']['LSTM']['RMSE']:.2f}"),
-            ("Alerts", q["alerts"]),
-            ("Missed failures", q["missed"]),
-            ("Recall", f"{q['recall']:.1%}"),
-        ],
+    row = plan.set_index("unit").loc[selected]
+    true = float(fleet.set_index("unit").loc[selected, "truth"])
+    trace, raw = histories()
+    trace = trace.loc[trace.unit == selected].copy()
+    trace["Actual"] = true + row.cycle - trace.cycle
+    raw = raw[raw[:, 0] == selected]
+    st.subheader(f"Engine {selected:03d}   /   {row.action}")
+    with st.grid(columns=4, min_column_width=155):
+        st.metric("Last cycle", int(row.cycle))
+        st.metric(f"{row.model} estimate", f"{row.estimate:.1f} cycles")
+        st.metric("Actual remaining", f"{true:.0f} cycles")
+        st.metric("Models flagging", f"{int(row.votes)} / 3")
+    left, right = st.columns([1.35, 1])
+    with (
+        left,
+        st.card(
+            "Remaining life",
+            caption="LSTM estimates start after the first 30 observations.",
+        ),
     ):
-        col.metric(label, value, border=True)
-    left, right = st.columns([3, 2])
-    with left:
-        st.subheader("Remaining life by engine")
-        fig = px.scatter(
-            f,
-            x="truth",
-            y="LSTM",
-            hover_name="unit",
-            color=np.where(p <= 30, "Alert", "Monitor"),
-            color_discrete_map={"Alert": gold, "Monitor": mint},
-            labels={"truth": "Actual cycles remaining", "LSTM": "Predicted cycles"},
+        fig = px.line(
+            trace,
+            x="cycle",
+            y=["LSTM", "Actual"],
+            labels={"value": "Cycles left", "cycle": "Cycle", "variable": ""},
+            color_discrete_sequence=[BLUE, TEAL],
         )
-        fig.update_traces(marker_size=10)
-        fig.add_shape(
-            type="line",
-            x0=0,
-            y0=0,
-            x1=145,
-            y1=145,
-            line={"dash": "dot", "color": "#93a5b6"},
-        )
-        fig.add_hline(y=30, line_color=gold, line_width=1)
+        fig.add_hline(y=30, line_color=AMBER, line_dash="dot")
         chart(
             fig,
-            "Dashed diagonal indicates perfect estimates. Amber points fall at or below the alert threshold.",
+            "LSTM track compared with actual remaining life reconstructed from the endpoint label.",
+        )
+        st.caption(
+            "The other models have endpoint predictions only. The dotted line marks the 30-cycle failure horizon."
+        )
+    with right, st.card("Telemetry", caption="Raw sensor values by cycle"):
+        sensor = st.selectbox(
+            "Sensor channel",
+            [2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 17, 20, 21],
+            index=2,
+            key="sensor",
+        )
+        fig = px.line(
+            x=raw[:, 1],
+            y=raw[:, sensor + 4],
+            labels={"x": "Cycle", "y": f"Sensor {sensor}"},
+            color_discrete_sequence=[TEAL],
+        )
+        chart(fig, f"Sensor {sensor} history for engine {selected}.", 240)
+    trace[f"sensor_{sensor}"] = trace.cycle.map(
+        pd.Series(raw[:, sensor + 4], index=raw[:, 1])
+    )
+    st.download_button(
+        "Export cycle history",
+        trace.to_csv(index=False),
+        f"engine-{selected:03d}.csv",
+        mime="text/csv",
+        icon=":material/download:",
+        on_click="ignore",
+    )
+
+
+def overview(fleet, plan, model, summary):
+    left, right = st.columns([2.45, 1], gap="medium")
+    deferred = int((plan.action == "Defer").sum())
+    with left:
+        st.image(
+            board(plan),
+            width="stretch",
+            alt=f"Sorted by engine ID. {summary['alerts']} selected for inspection, {deferred} deferred, {len(plan) - summary['alerts'] - deferred} monitored. See the queue below for IDs.",
         )
     with right:
-        st.subheader("Prediction error")
+        st.subheader(f"{summary['alerts']} inspections assigned")
+        st.write(
+            f"**{deferred} deferred** by capacity. Lower estimates take priority. Engine ID breaks ties."
+        )
+        st.caption("Replay against the official 30-cycle outcomes")
+        st.write(
+            f"Missed failures **{summary['missed']}** · Early alerts **{summary['false']}**"
+        )
+        st.download_button(
+            "Export inspection plan",
+            plan.to_csv(index=False, float_format="%.4f"),
+            f"fd001-{model}-plan.csv",
+            mime="text/csv",
+            icon=":material/download:",
+            type="primary",
+            on_click="ignore",
+        )
+    st.divider()
+    left, right = st.columns([1.25, 1])
+    with left:
+        st.subheader("Inspection queue")
+        view = st.segmented_control(
+            "Show engines",
+            ["Flagged", "Deferred", "All engines"],
+            default="Flagged",
+            required=True,
+            key="filter",
+            label_visibility="collapsed",
+        )
+        rows = (
+            plan
+            if view == "All engines"
+            else plan[plan.action == "Defer"]
+            if view == "Deferred"
+            else plan[plan.action != "Monitor"]
+        )
+        if not rows.empty:
+            st.dataframe(
+                rows[["unit", "action", "estimate", "votes", "cycle"]],
+                hide_index=True,
+                height=282,
+                alt="Engines ranked by predicted life with inspection status and three-model vote count.",
+                column_config={
+                    "unit": st.column_config.NumberColumn("Engine", format="%03d"),
+                    "estimate": st.column_config.NumberColumn(
+                        "Cycles left", format="%.1f"
+                    ),
+                    "cycle": "Last cycle",
+                    "action": "Action",
+                    "votes": st.column_config.ProgressColumn(
+                        "Model votes", min_value=0, max_value=3, format="%d / 3"
+                    ),
+                },
+            )
+        else:
+            st.info(
+                "No engines match this view. Select All engines to see every prediction."
+            )
+        st.caption(
+            "Votes count Boost, LSTM and Ridge estimates at or below the cutoff. They do not change the queue."
+        )
+    with right:
+        st.subheader("What another slot buys")
+        curve = capacity_curve(plan, fleet)
+        fig = px.line(
+            curve,
+            x="slots",
+            y=["caught", "missed"],
+            labels={
+                "slots": "Inspections assigned",
+                "value": "Engines due within 30 cycles",
+                "variable": "",
+            },
+            color_discrete_sequence=[TEAL, AMBER],
+            markers=True,
+        )
+        fig.update_traces(marker_size=5)
+        fig.add_vline(
+            x=summary["alerts"], line_width=1, line_dash="dot", line_color=NAVY
+        )
+        chart(
+            fig,
+            "Caught and missed failures as the number of allocated inspections increases up to the cutoff.",
+            320,
+        )
+        st.caption(
+            "The vertical marker shows your current allocation. Capacity above the number flagged has no effect."
+        )
+
+
+def benchmark(fleet, results, model, cut):
+    st.subheader("How close were the estimates?")
+    data = fleet.assign(Error=fleet[model] - fleet.truth)
+    left, right = st.columns(2)
+    with left:
+        fig = px.scatter(
+            data,
+            x="truth",
+            y=model,
+            hover_name="unit",
+            color=np.where(data[model] <= cut, "Flagged", "Monitor"),
+            color_discrete_map={"Flagged": AMBER, "Monitor": BLUE},
+            labels={
+                "truth": "Actual remaining cycles",
+                model: "Predicted cycles",
+                "color": "",
+            },
+        )
+        fig.update_traces(marker_size=9)
+        fig.add_shape(
+            type="line", x0=0, y0=0, x1=145, y1=145, line={"dash": "dot", "color": NAVY}
+        )
+        fig.add_hline(y=cut, line_color=AMBER, line_width=1)
+        chart(
+            fig,
+            "Above the diagonal the model overestimates remaining life. The horizontal line shows your cutoff before capacity limits.",
+        )
+    with right:
         fig = px.histogram(
-            x=p - y, labels={"x": "Predicted minus actual cycles"}, nbins=18
+            data,
+            x="Error",
+            nbins=18,
+            labels={"Error": "Predicted minus actual cycles"},
+            color_discrete_sequence=[BLUE],
         )
         fig.update_layout(bargap=0.08, yaxis_title="Engines")
-        fig.add_vline(x=0, line_color=gold)
-        chart(
-            fig, "Positive errors overestimate remaining life and can delay inspection."
-        )
+        fig.add_vline(x=0, line_color=AMBER)
+        chart(fig, "Positive errors extend the estimated time to failure.")
+    st.dataframe(
+        pd.DataFrame(results["scores"]).T.round(3),
+        alt="All four models on 100 official endpoints. Boost minimizes RMSE, the LSTM minimizes NASA penalty.",
+    )
     st.caption(
-        "Above the diagonal, the model gives the engine too much time. The dotted line marks perfect prediction."
+        "The NASA score penalizes late warnings more heavily. AUC and AP rank risk by negative predicted life. The table is independent of capacity."
     )
-with detail:
-    unit = st.selectbox("Test engine", f.unit, index=int(np.argmin(y)))
-    sensor = st.selectbox(
-        "Sensor", [2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 17, 20, 21], index=2
-    )
-    z = np.load(root / "fd001.npz")["test"]
-    z = z[z[:, 0] == unit]
-    tr = pd.read_csv(root / "trace.csv").query("unit == @unit").copy()
-    tr["Actual"] = y[unit - 1] + len(z) - tr.cycle
+
+
+def simulator(fleet, slots, cut):
+    st.subheader("Cost of the same policy across models")
     st.write(
-        "Teal shows LSTM estimates from cycle 30. Amber reconstructs history from the official endpoint label."
+        "Set illustrative costs per action. Each timely inspection is assumed to prevent a failure. Change the capacity or cutoff above to replay every strategy."
     )
-    chart(
-        px.line(
-            tr, x="cycle", y=["LSTM", "Actual"], labels={"value": "Cycles remaining"}
-        ),
-        "Historical estimates and reconstructed actual remaining life.",
-    )
-    chart(
-        px.line(
-            x=z[:, 1],
-            y=z[:, sensor + 4],
-            labels={"x": "Cycle", "y": f"Sensor {sensor}"},
-        ),
-        "Raw sensor measurements for this engine.",
-    )
-with sim:
-    st.subheader("Inspection budget")
-    st.write(
-        "Illustrative cost units per action. Assume inspection prevents every detected failure. Horizon stays fixed at 30 cycles."
-    )
-    a, b, c, d = st.columns(4)
-    t = a.slider("Alert cutoff (cycles)", 0, 125, 30)
-    i = b.slider("Inspection", 0, 20, 1)
-    e = c.slider("Early replacement premium", 0, 100, 10)
-    m = d.slider("Missed failure", 0, 500, 100)
+    a, b, c = st.columns(3)
+    i = a.slider("Inspection", 0, 20, 1, key="inspection")
+    e = b.slider("Early replacement premium", 0, 100, 10, key="early")
+    m = c.slider("Missed failure", 0, 500, 100, key="miss")
     rows = {
-        k: policy(y, f[k].values, t, i, e, m)
-        for k in ["LSTM", "Boost", "Ridge", "Constant"]
+        k: evaluate(allocate(fleet, k, cut, slots), fleet, i, e, m) for k in ESTIMATORS
     }
-    rows["Run to failure"] = policy(y, p, -1, i, e, m)
-    table = pd.DataFrame(rows).T
-    table["cost per engine"] = table.cost / len(y)
-    st.table(table.round(3))
+    rows["Run to failure"] = evaluate(allocate(fleet, "Constant", 0, 0), fleet, i, e, m)
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table["cost per engine"] = table.cost / len(fleet)
+    st.dataframe(
+        table.round(3),
+        alt="Costs, alerts and misses at current inspection capacity for four models and run to failure.",
+    )
     st.caption(
-        "Lead is median true cycles remaining among correct alerts. Cost = alerts x inspection + false alerts x premium + misses x failure. No realized savings."
+        "Total cost = inspections × inspection cost + false alerts × premium + misses × failure cost. Lead is median actual life among correct alerts. These are simulated costs."
     )
-with bench:
-    st.table(pd.DataFrame(r["scores"]).T.round(3))
-    st.write(
-        "Lower NASA score is better. Bias is prediction minus truth. AUC and average precision (AP) rank risk using negative predicted life."
+    st.download_button(
+        "Export policy comparison",
+        table.assign(
+            capacity=slots, cutoff=cut, inspection_cost=i, premium=e, miss_cost=m
+        ).to_csv(),
+        "inspection-costs.csv",
+        mime="text/csv",
+        on_click="ignore",
     )
-    st.write(f"{r['events']} of 100 engines have at most 30 cycles left.")
-with method:
-    st.subheader("One operating condition, one fault mode")
-    st.write(
-        "NASA simulated degradation. Every fifth training unit is reserved for validation. Standardization uses only fitting engines. The LSTM reads 30 cycles of 14 sensors. Predictions stop at 125 cycles, while evaluation retains the original test labels."
+
+
+def main():
+    st.caption(
+        "FLIGHTLINE     /     NASA C-MAPSS     /     FD001     •     SIMULATED FLEET"
     )
-    st.write(
-        "This replay cannot establish field reliability, intervention effects or certification. Do not use it to dispatch aircraft."
+    st.title("Turbofan inspection planner")
+    fleet, results = read_fleet()
+    a, b, c = st.columns([1.3, 1, 1], gap="medium")
+    model = a.segmented_control(
+        "Life estimate",
+        ESTIMATORS,
+        default="Boost",
+        required=True,
+        key="model",
+        bind="query-params",
     )
+    cut = b.slider(
+        "Flag at or below (cycles)", 0, 125, 30, key="cut", bind="query-params"
+    )
+    slots = c.slider(
+        "Available inspection slots",
+        0,
+        len(fleet),
+        20,
+        key="slots",
+        bind="query-params",
+    )
+    plan = allocate(fleet, model, cut, slots)
+    report = evaluate(plan, fleet)
+    views = st.tabs(
+        [
+            "Fleet overview",
+            "Engine detail",
+            "Decision simulator",
+            "Benchmark",
+            "Method & limits",
+        ],
+        key="view",
+        on_change="rerun",
+        bind="query-params",
+    )
+    for idx, tab in enumerate(views):
+        if not tab.open:
+            continue
+        with tab:
+            if idx == 0:
+                overview(fleet, plan, model, report)
+            elif idx == 1:
+                engine_detail(fleet, plan)
+            elif idx == 2:
+                simulator(fleet, slots, cut)
+            elif idx == 3:
+                benchmark(fleet, results, model, cut)
+            else:
+                st.subheader("How the replay works")
+                st.write(
+                    "NASA simulated one operating condition and one fault mode. Every fifth training engine is reserved for validation. Scaling uses fitting engines only. The LSTM reads 30 cycles of 14 sensors. Predictions stop at 125 cycles. Test labels retain the original uncapped remaining life."
+                )
+                st.write(
+                    "A unit qualifies when its forecast is at or below your cutoff. Only the lowest forecasts fit into the queue. Official outcomes enter the evaluation after allocation. Misses include both deferred engines and unflagged failures within 30 cycles."
+                )
+                st.warning(
+                    "Research simulation only. This replay cannot establish field reliability, intervention effects or certification. Do not use it for aircraft dispatch."
+                )
+    st.caption(
+        f"FD001    /    {len(fleet)} test engines    ·    {results['events']} failures within 30 cycles    ·    One endpoint per engine"
+    )
+
+
+if __name__ == "__main__":
+    main()
